@@ -132,7 +132,7 @@ def construir_aviso_traslape(cartera):
         verbo = "se consideran"
 
     return (
-        f"ℹ️ **Criterio de agrupación ({cartera}):** Para esta cartera, {lista_txt} {verbo} "
+        f"**Criterio de agrupación ({cartera}):** Para esta cartera, {lista_txt} {verbo} "
         f"dentro del grupo **Similares Seleccionados**."
     )
 
@@ -184,7 +184,7 @@ def cargar_datos():
 df_master = cargar_datos()
 
 # 4. CONSTRUCCIÓN DE LA BARRA LATERAL
-st.sidebar.header("🎛️ Filtros del Tablero")
+st.sidebar.header("Filtros del Tablero")
 
 nivel = st.sidebar.radio("Nivel Geográfico", ["Nacional", "Estatal"])
 
