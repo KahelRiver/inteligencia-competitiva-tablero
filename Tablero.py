@@ -128,6 +128,64 @@ def construir_aviso_traslape(cartera):
     )
 
 
+def calcular_ranking_periodo(df_base, periodo, cartera, nivel, estado, metrica, genero):
+    """Calcula el ranking de instituciones para un periodo específico bajo los filtros activos."""
+    df_corte = df_base[
+        (df_base['Periodo'] == periodo) &
+        (df_base['Tipo de Cartera'] == cartera)
+    ].copy()
+
+    mask_nc = df_corte['Estado'].isin(ESTADOS_NO_CLASIFICADOS)
+    df_nc = df_corte[mask_nc].copy()
+    df_valido = df_corte[~mask_nc].copy()
+
+    if nivel == "Estatal":
+        df_valido = df_valido[df_valido['Estado'] == estado]
+
+    if df_valido.empty:
+        return pd.DataFrame(), df_nc
+
+    if metrica == "IMOR":
+        if genero == "Hombres":
+            df_valido['Saldo_Eval'] = df_valido['Saldo Total H']
+            df_valido['CV_Eval'] = df_valido['Saldo Etapa 3 H']
+        elif genero == "Mujeres":
+            df_valido['Saldo_Eval'] = df_valido['Saldo Total M']
+            df_valido['CV_Eval'] = df_valido['Saldo Etapa 3 M']
+        else:
+            df_valido['Saldo_Eval'] = df_valido['Total de Saldo']
+            df_valido['CV_Eval'] = df_valido['Saldo Etapa 3']
+
+        df_rank = df_valido.groupby(['Institución'], as_index=False)[['Saldo_Eval', 'CV_Eval']].sum()
+        df_rank = df_rank[df_rank['Saldo_Eval'] > 0]
+        df_rank['Valor_Grafica'] = (df_rank['CV_Eval'] / df_rank['Saldo_Eval']) * 100
+        df_rank = df_rank[df_rank['Valor_Grafica'] > 0]
+        df_rank = df_rank.sort_values(by=['Valor_Grafica', 'Institución'], ascending=[False, True]).reset_index(drop=True)
+        df_rank['Rank_Final'] = np.arange(1, len(df_rank) + 1)
+
+    else:
+        if metrica == "Saldo Total":
+            if genero == "Hombres":
+                df_valido['Valor_Grafica'] = df_valido['Saldo Total H']
+            elif genero == "Mujeres":
+                df_valido['Valor_Grafica'] = df_valido['Saldo Total M']
+            else:
+                df_valido['Valor_Grafica'] = df_valido['Total de Saldo']
+        else:
+            if genero == "Hombres":
+                df_valido['Valor_Grafica'] = df_valido['Total Creditos H']
+            elif genero == "Mujeres":
+                df_valido['Valor_Grafica'] = df_valido['Total Creditos M']
+            else:
+                df_valido['Valor_Grafica'] = df_valido['Número de Créditos']
+
+        df_rank = df_valido.groupby(['Institución'], as_index=False)['Valor_Grafica'].sum()
+        df_rank = df_rank[df_rank['Valor_Grafica'] > 0]
+        df_rank['Rank_Final'] = df_rank['Valor_Grafica'].rank(ascending=False, method='min')
+
+    return df_rank, df_nc
+
+
 # ==============================================================================
 # 3. CARGA DE DATOS COMPACTOS (2025 + 2026 EN < 20 MB DE RAM)
 # ==============================================================================
@@ -166,66 +224,60 @@ metrica_seleccionada = st.sidebar.radio("Métrica a Evaluar", ["Saldo Total", "N
 genero_seleccionado = st.sidebar.selectbox("Género", ["Total", "Hombres", "Mujeres"])
 
 # ==============================================================================
-# 5. MOTOR INTELIGENTE ON-THE-FLY (EXCLUYE DESCONOCIDO / SIN CLASIFICAR)
+# 5. MOTOR INTELIGENTE ON-THE-FLY + COMPARATIVO INTERANUAL (YoY)
 # ==============================================================================
-df_corte = df_master[
-    (df_master['Periodo'] == periodo_seleccionado) &
-    (df_master['Tipo de Cartera'] == cartera_seleccionada)
-].copy()
+df_agrupado, df_no_clasif = calcular_ranking_periodo(
+    df_master, periodo_seleccionado, cartera_seleccionada,
+    nivel, estado_seleccionado, metrica_seleccionada, genero_seleccionado
+)
 
-# Separamos los registros no clasificados por entidad federativa
-mask_no_clasif = df_corte['Estado'].isin(ESTADOS_NO_CLASIFICADOS)
-df_no_clasif = df_corte[mask_no_clasif].copy()
-df_plot = df_corte[~mask_no_clasif].copy()
+# Calculamos el mismo corte para el año anterior (ej. 202606 -> 202506)
+try:
+    periodo_anterior = str(int(periodo_seleccionado) - 100)
+except ValueError:
+    periodo_anterior = ""
 
-if nivel == "Estatal":
-    df_plot = df_plot[df_plot['Estado'] == estado_seleccionado]
+df_agrupado_ant, _ = calcular_ranking_periodo(
+    df_master, periodo_anterior, cartera_seleccionada,
+    nivel, estado_seleccionado, metrica_seleccionada, genero_seleccionado
+)
+hay_comparativo_anual = not df_agrupado_ant.empty
 
-df_agrupado = pd.DataFrame()
-
-if not df_plot.empty:
-    if metrica_seleccionada == "IMOR":
-        if genero_seleccionado == "Hombres":
-            df_plot['Saldo_Eval'] = df_plot['Saldo Total H']
-            df_plot['CV_Eval'] = df_plot['Saldo Etapa 3 H']
-        elif genero_seleccionado == "Mujeres":
-            df_plot['Saldo_Eval'] = df_plot['Saldo Total M']
-            df_plot['CV_Eval'] = df_plot['Saldo Etapa 3 M']
-        else:
-            df_plot['Saldo_Eval'] = df_plot['Total de Saldo']
-            df_plot['CV_Eval'] = df_plot['Saldo Etapa 3']
-
-        df_agrupado = df_plot.groupby(['Institución'], as_index=False)[['Saldo_Eval', 'CV_Eval']].sum()
-        df_agrupado = df_agrupado[df_agrupado['Saldo_Eval'] > 0]
-        df_agrupado['Valor_Grafica'] = (df_agrupado['CV_Eval'] / df_agrupado['Saldo_Eval']) * 100
-        df_agrupado = df_agrupado[df_agrupado['Valor_Grafica'] > 0]
-        df_agrupado = df_agrupado.sort_values(by=['Valor_Grafica', 'Institución'], ascending=[False, True]).reset_index(drop=True)
-        df_agrupado['Rank_Final'] = np.arange(1, len(df_agrupado) + 1)
-
+if not df_agrupado.empty:
+    # Cruzamos el ranking del año anterior
+    if hay_comparativo_anual:
+        mapa_rank_ant = df_agrupado_ant.set_index('Institución')['Rank_Final'].to_dict()
+        df_agrupado['Rank_Anterior'] = df_agrupado['Institución'].map(mapa_rank_ant)
     else:
-        if metrica_seleccionada == "Saldo Total":
-            if genero_seleccionado == "Hombres":
-                df_plot['Valor_Grafica'] = df_plot['Saldo Total H']
-            elif genero_seleccionado == "Mujeres":
-                df_plot['Valor_Grafica'] = df_plot['Saldo Total M']
-            else:
-                df_plot['Valor_Grafica'] = df_plot['Total de Saldo']
+        df_agrupado['Rank_Anterior'] = np.nan
+
+    def evaluar_movimiento_anual(row):
+        if not hay_comparativo_anual:
+            return "", "Sin dato previo", f"Sin base histórica ({periodo_anterior})"
+        if pd.isna(row['Rank_Anterior']):
+            return "🆕 Nuevo", "🆕 Nuevo", f"No reportaba en {periodo_anterior}"
+
+        rank_act = int(row['Rank_Final'])
+        rank_ant = int(row['Rank_Anterior'])
+        delta = rank_ant - rank_act  # Positivo = subió lugares en el ranking
+
+        if delta > 0:
+            flecha = f"▲ +{delta}"
+        elif delta < 0:
+            flecha = f"▼ {delta}"
         else:
-            if genero_seleccionado == "Hombres":
-                df_plot['Valor_Grafica'] = df_plot['Total Creditos H']
-            elif genero_seleccionado == "Mujeres":
-                df_plot['Valor_Grafica'] = df_plot['Total Creditos M']
-            else:
-                df_plot['Valor_Grafica'] = df_plot['Número de Créditos']
+            flecha = "= 0"
 
-        df_agrupado = df_plot.groupby(['Institución'], as_index=False)['Valor_Grafica'].sum()
-        df_agrupado = df_agrupado[df_agrupado['Valor_Grafica'] > 0]
-        df_agrupado['Rank_Final'] = df_agrupado['Valor_Grafica'].rank(ascending=False, method='min')
+        return flecha, flecha, f"#{rank_ant} en {periodo_anterior} ({flecha})"
 
-    if not df_agrupado.empty:
-        clasificaciones = df_agrupado['Institución'].apply(lambda x: clasificar_institucion(x, cartera_seleccionada))
-        df_agrupado['Grupo Bancario'] = [c[0] for c in clasificaciones]
-        df_agrupado['Grupo_Origen'] = [c[1] for c in clasificaciones]
+    movimientos = df_agrupado.apply(evaluar_movimiento_anual, axis=1)
+    df_agrupado['Delta_Corto'] = [m[0] for m in movimientos]
+    df_agrupado['Delta_Tabla'] = [m[1] for m in movimientos]
+    df_agrupado['Hover_Comparativo'] = [m[2] for m in movimientos]
+
+    clasificaciones = df_agrupado['Institución'].apply(lambda x: clasificar_institucion(x, cartera_seleccionada))
+    df_agrupado['Grupo Bancario'] = [c[0] for c in clasificaciones]
+    df_agrupado['Grupo_Origen'] = [c[1] for c in clasificaciones]
 
 # ==============================================================================
 # 6. LÓGICA DE TOP 5 + PROXIMIDAD BANCOPPEL
@@ -258,10 +310,12 @@ if not df_agrupado.empty:
         df_final = df_final.sort_values(by='Rank_Final', ascending=True).copy()
 
     def formatear_etiqueta_barra(row):
-        rank_str = f"# {int(row['Rank_Final'])}"
+        base = f"# {int(row['Rank_Final'])}"
         if row['Grupo Bancario'] == 'Similares Seleccionados' and row['Grupo_Origen'] in ['G7', 'Neobanco']:
-            return f"{rank_str} ({row['Grupo_Origen']})"
-        return rank_str
+            base = f"{base} ({row['Grupo_Origen']})"
+        if row['Delta_Corto']:
+            return f"{base} | {row['Delta_Corto']}"
+        return base
 
     df_final['Etiqueta_Barra'] = df_final.apply(formatear_etiqueta_barra, axis=1)
 
@@ -285,6 +339,7 @@ if not df_agrupado.empty:
         df_plot_visual = df_final.iloc[::-1].copy()
         max_valor = df_plot_visual['Valor_Grafica'].max()
 
+        subtitulo_yoy = f" vs {periodo_anterior}" if hay_comparativo_anual else ""
         fig = px.bar(
             df_plot_visual,
             x='Valor_Grafica',
@@ -292,14 +347,14 @@ if not df_agrupado.empty:
             orientation='h',
             text='Etiqueta_Barra',
             color='Grupo Bancario',
-            custom_data=['Grupo Bancario', 'Grupo_Origen'],
+            custom_data=['Grupo Bancario', 'Grupo_Origen', 'Hover_Comparativo'],
             color_discrete_map=colores_grupos,
-            title=f"Ranking {nivel} - {metrica_seleccionada} ({cartera_seleccionada} - {genero_seleccionado})"
+            title=f"Ranking {nivel} - {metrica_seleccionada} ({cartera_seleccionada} - {genero_seleccionado} | {periodo_seleccionado}{subtitulo_yoy})"
         )
 
         fig.update_layout(
             yaxis={'categoryorder': 'array', 'categoryarray': df_plot_visual['Institución']},
-            xaxis={'range': [0, max_valor * 1.18]},
+            xaxis={'range': [0, max_valor * 1.24]},
             height=600,
             showlegend=True,
             xaxis_title=metrica_seleccionada + (" (%)" if metrica_seleccionada == "IMOR" else ""),
@@ -311,7 +366,8 @@ if not df_agrupado.empty:
             texttemplate='%{text}',
             hovertemplate=(
                 '<b>%{y}</b><br>'
-                'Ranking: %{text}<br>'
+                'Ranking Actual: %{text}<br>'
+                'Comparativo Anual: %{customdata[2]}<br>'
                 'Grupo en Gráfica: %{customdata[0]}<br>'
                 'Clasificación Base: %{customdata[1]}<br>'
                 'Valor: ' + formato_hover + '<extra></extra>'
@@ -321,19 +377,32 @@ if not df_agrupado.empty:
         st.plotly_chart(fig, width='stretch')
 
         # ======================================================================
-        # 8. TABLA DESPLEGABLE CON EL RANKING COMPLETO DE TODOS LOS BANCOS
+        # 8. TABLA DESPLEGABLE CON EL RANKING COMPLETO Y VARIACIÓN INTERANUAL
         # ======================================================================
-        with st.expander(f"📋 Ver ranking completo de todos los bancos ({len(df_agrupado)} instituciones)", expanded=False):
+        etiqueta_expander = (
+            f"📋 Ver ranking completo de todos los bancos ({len(df_agrupado)} instituciones"
+            + (f" — comparativo vs {periodo_anterior})" if hay_comparativo_anual else ")")
+        )
+        with st.expander(etiqueta_expander, expanded=False):
             df_tabla = df_agrupado.sort_values(by=['Rank_Final', 'Institución'], ascending=[True, True]).copy()
-            df_tabla['Rank_Final'] = df_tabla['Rank_Final'].astype(int)
+            df_tabla['Posición'] = df_tabla['Rank_Final'].astype(int)
+            df_tabla['Pos. Año Ant.'] = df_tabla['Rank_Anterior'].apply(
+                lambda x: f"#{int(x)}" if pd.notna(x) else "-"
+            )
+
+            col_label_ant = f"Pos. {periodo_anterior}" if hay_comparativo_anual else "Pos. Año Ant."
+            df_tabla = df_tabla.rename(columns={
+                'Pos. Año Ant.': col_label_ant,
+                'Delta_Tabla': 'Var. Ranking',
+                'Grupo_Origen': 'Clasificación Base'
+            })
 
             if metrica_seleccionada == "IMOR":
                 df_mostrar = df_tabla[[
-                    'Rank_Final', 'Institución', 'Grupo Bancario', 'Grupo_Origen',
+                    'Posición', col_label_ant, 'Var. Ranking',
+                    'Institución', 'Grupo Bancario', 'Clasificación Base',
                     'Saldo_Eval', 'CV_Eval', 'Valor_Grafica'
                 ]].rename(columns={
-                    'Rank_Final': 'Posición',
-                    'Grupo_Origen': 'Clasificación Base',
                     'Saldo_Eval': 'Saldo Total ($)',
                     'CV_Eval': 'Cartera Etapa 3 ($)',
                     'Valor_Grafica': 'IMOR (%)'
@@ -357,11 +426,10 @@ if not df_agrupado.empty:
                 df_tabla['Participacion'] = (df_tabla['Valor_Grafica'] / total_sistema) * 100
 
                 df_mostrar = df_tabla[[
-                    'Rank_Final', 'Institución', 'Grupo Bancario', 'Grupo_Origen',
+                    'Posición', col_label_ant, 'Var. Ranking',
+                    'Institución', 'Grupo Bancario', 'Clasificación Base',
                     'Saldo_MDP', 'Valor_Grafica', 'Participacion'
                 ]].rename(columns={
-                    'Rank_Final': 'Posición',
-                    'Grupo_Origen': 'Clasificación Base',
                     'Saldo_MDP': 'Saldo (MDP)',
                     'Valor_Grafica': 'Saldo Total ($)',
                     'Participacion': 'Participación (%)'
@@ -384,11 +452,10 @@ if not df_agrupado.empty:
                 df_tabla['Participacion'] = (df_tabla['Valor_Grafica'] / total_sistema) * 100
 
                 df_mostrar = df_tabla[[
-                    'Rank_Final', 'Institución', 'Grupo Bancario', 'Grupo_Origen',
+                    'Posición', col_label_ant, 'Var. Ranking',
+                    'Institución', 'Grupo Bancario', 'Clasificación Base',
                     'Valor_Grafica', 'Participacion'
                 ]].rename(columns={
-                    'Rank_Final': 'Posición',
-                    'Grupo_Origen': 'Clasificación Base',
                     'Valor_Grafica': 'Número de Créditos',
                     'Participacion': 'Participación (%)'
                 })
