@@ -255,16 +255,16 @@ if not df_agrupado.empty:
         if not hay_comparativo_anual:
             return "", "Sin dato previo", f"Sin base histórica ({periodo_anterior})"
         if pd.isna(row['Rank_Anterior']):
-            return "🆕 Nuevo", "🆕 Nuevo", f"No reportaba en {periodo_anterior}"
+            return "⭐ Nuevo", "⭐ Nuevo", f"No reportaba en {periodo_anterior}"
 
         rank_act = int(row['Rank_Final'])
         rank_ant = int(row['Rank_Anterior'])
         delta = rank_ant - rank_act  # Positivo = subió lugares en el ranking
 
         if delta > 0:
-            flecha = f"▲ +{delta}"
+            flecha = f"🟢 +{delta}"
         elif delta < 0:
-            flecha = f"▼ {delta}"
+            flecha = f"🔴 {delta}"
         else:
             flecha = "= 0"
 
