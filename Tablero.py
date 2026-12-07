@@ -3,6 +3,7 @@ import pandas as pd
 import numpy as np
 import plotly.express as px
 import zipfile
+import gc
 
 # 1. CONFIGURACIÓN DE LA PÁGINA WEB
 st.set_page_config(page_title="Tablero Competitivo", layout="wide", initial_sidebar_state="expanded")
@@ -11,12 +12,6 @@ st.title("Inteligencia Competitiva: Top 5 + Proximidad BanCoppel")
 # ==============================================================================
 # 2. CONFIGURACIÓN EDITABLE DE GRUPOS BANCARIOS (ACTUALIZAR CADA BIMESTRE)
 # ==============================================================================
-# Instrucciones para mantenimiento bimestral:
-# - Agrega o quita bancos dentro de cada diccionario respetando el formato:
-#   'Nombre para mostrar en avisos': ['PALABRA_CLAVE_EN_BASE_CNBV']
-# - Si un banco de G7 o Neobancos está en SIMILARES_POR_CARTERA, se pintará con el
-#   color de 'Similares Seleccionados', pero conservará su etiqueta (G7) o (Neobanco).
-
 BANCOS_G7 = {
     'BBVA': ['BBVA'],
     'Banorte': ['BANORTE'],
@@ -74,9 +69,14 @@ SIMILARES_POR_CARTERA = {
     },
 }
 
+BANCOS_DESARROLLO = {
+    'BANOBRAS', 'SOCIEDAD HIPOTECARIA FEDERAL', 'NAFIN',
+    'BANCOMEXT', 'BANCO DEL BIENESTAR', 'BANJÉRCITO', 'BANJERCITO'
+}
+CARTERAS_VALIDAS = {'HIPOTECARIO', 'AUTOMOTRIZ', 'NÓMINA', 'PERSONALES', 'TARJETAS DE CRÉDITO'}
+
 
 def obtener_grupo_origen(institucion_upper):
-    """Devuelve la clasificación estructural base de la institución."""
     if 'BANCOPPEL' in institucion_upper:
         return 'BanCoppel'
     if any(pat in institucion_upper for patrones in BANCOS_G7.values() for pat in patrones):
@@ -87,10 +87,6 @@ def obtener_grupo_origen(institucion_upper):
 
 
 def clasificar_institucion(institucion, cartera):
-    """
-    Asigna (Grupo_Visual, Grupo_Origen) permitiendo que bancos G7 o Neobancos
-    entren en 'Similares Seleccionados' sin perder el rastro de su origen.
-    """
     inst_upper = str(institucion).upper().strip()
     grupo_origen = obtener_grupo_origen(inst_upper)
 
@@ -110,7 +106,6 @@ def clasificar_institucion(institucion, cartera):
 
 
 def construir_aviso_traslape(cartera):
-    """Genera dinámicamente el texto del banner si hay G7 o Neobancos dentro de Similares."""
     similares_cartera = SIMILARES_POR_CARTERA.get(cartera, {})
     menciones = []
 
@@ -137,9 +132,8 @@ def construir_aviso_traslape(cartera):
 
 
 def limpiar_columna_numerica(serie):
-    """Convierte columnas mixtas o con formato de texto ($, comas, guiones) a número puro."""
     if pd.api.types.is_numeric_dtype(serie):
-        return serie.fillna(0)
+        return pd.to_numeric(serie, downcast='float').fillna(0)
     limpia = (
         serie.astype(str)
         .str.replace('$', '', regex=False)
@@ -149,12 +143,37 @@ def limpiar_columna_numerica(serie):
     return pd.to_numeric(limpia, errors='coerce').fillna(0)
 
 
+def filtrar_base_comun(df):
+    if 'Institucion' in df.columns:
+        df = df.rename(columns={'Institucion': 'Institución'})
+
+    if 'Sector' in df.columns:
+        df = df[df['Sector'].astype(str).str.upper().str.strip() != 'BANCA DE DESARROLLO']
+        df = df.drop(columns=['Sector'])
+
+    inst_limpia = df['Institución'].astype(str).str.upper().str.strip()
+    df = df[~inst_limpia.isin(BANCOS_DESARROLLO)]
+
+    df['Tipo de Cartera'] = df['Tipo de Cartera'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
+    df = df[df['Tipo de Cartera'].isin(CARTERAS_VALIDAS)]
+
+    df['Periodo'] = df['Periodo'].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
+    df['Estado'] = df['Estado'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
+    df['Institución'] = df['Institución'].astype(str).str.strip()
+    return df
+
+
 # ==============================================================================
-# 3. CARGA DE DATOS (2025 + 2026 HOMOLOGADOS)
+# 3. CARGA DE DATOS OPTIMIZADA EN MEMORIA (2025 + 2026)
 # ==============================================================================
 @st.cache_data
 def cargar_datos():
-    # --- VIVIENDA (2025 + 2026) ---
+    # --- VIVIENDA (Solo columnas necesarias + pre-agrupación) ---
+    cols_viv = {
+        'Periodo', 'Estado', 'Sector', 'Institución', 'Institucion',
+        'Tipo de Cartera', 'Género', 'Etapa de Deterioro',
+        'Saldo Total', 'Número de Créditos'
+    }
     archivos_viv = [
         'Base_Maestra_Vivienda_2025_VF4.xlsx',
         'Base_Maestra_Vivienda_2026_VF4.xlsx'
@@ -162,12 +181,45 @@ def cargar_datos():
     dfs_viv = []
     for archivo in archivos_viv:
         try:
-            dfs_viv.append(pd.read_excel(archivo, sheet_name='Base_Maestra'))
+            df_temp = pd.read_excel(
+                archivo,
+                sheet_name='Base_Maestra',
+                usecols=lambda c: str(c).strip() in cols_viv
+            )
+            df_temp = filtrar_base_comun(df_temp)
+            for col in ['Saldo Total', 'Número de Créditos', 'Etapa de Deterioro']:
+                if col in df_temp.columns:
+                    df_temp[col] = limpiar_columna_numerica(df_temp[col])
+            df_temp['Género'] = df_temp['Género'].fillna('Desconocido').astype(str).str.strip()
+
+            df_temp = (
+                df_temp.groupby(
+                    ['Periodo', 'Estado', 'Institución', 'Tipo de Cartera', 'Género', 'Etapa de Deterioro'],
+                    as_index=False
+                )[['Saldo Total', 'Número de Créditos']].sum()
+            )
+            dfs_viv.append(df_temp)
+            del df_temp
+            gc.collect()
         except Exception as e:
             st.warning(f"No se pudo cargar {archivo}: {e}")
-    df_viv = pd.concat(dfs_viv, ignore_index=True) if dfs_viv else pd.DataFrame()
 
-    # --- CONSUMO RC_ALL (2025 + 2026) ---
+    df_viv = pd.concat(dfs_viv, ignore_index=True) if dfs_viv else pd.DataFrame()
+    del dfs_viv
+    gc.collect()
+
+    # --- CONSUMO RC_ALL (Solo 15 columnas + pre-agrupación por Estado/Banco) ---
+    cols_rc = {
+        'Periodo', 'Estado', 'Sector', 'Institución', 'Institucion',
+        'Tipo de Cartera', 'Total de Saldo', 'Saldo Etapa 3',
+        'Saldo Total H', 'Saldo Etapa 3 H', 'Saldo Total M', 'Saldo Etapa 3 M',
+        'Número de Créditos', 'Total Creditos H', 'Total Creditos M'
+    }
+    num_cols_rc = [
+        'Total de Saldo', 'Saldo Etapa 3',
+        'Saldo Total H', 'Saldo Etapa 3 H', 'Saldo Total M', 'Saldo Etapa 3 M',
+        'Número de Créditos', 'Total Creditos H', 'Total Creditos M'
+    ]
     archivos_rc = [
         'RC_ALL_Cruce_Demografico(VF4)_2025.csv.zip',
         'RC_ALL_Cruce_Demografico(VF4)_2026.csv.zip'
@@ -178,52 +230,37 @@ def cargar_datos():
             with zipfile.ZipFile(archivo_zip, 'r') as z:
                 archivo_csv = [f for f in z.namelist() if f.endswith('.csv') and '__MACOSX' not in f][0]
                 with z.open(archivo_csv) as f:
-                    df_temp = pd.read_csv(f, low_memory=False)
-                    if 'Institucion' in df_temp.columns:
-                        df_temp = df_temp.rename(columns={'Institucion': 'Institución'})
-                    dfs_rc.append(df_temp)
+                    df_temp = pd.read_csv(
+                        f,
+                        low_memory=False,
+                        usecols=lambda c: str(c).strip() in cols_rc
+                    )
+            df_temp = filtrar_base_comun(df_temp)
+            cols_presentes = [c for c in num_cols_rc if c in df_temp.columns]
+            for col in cols_presentes:
+                df_temp[col] = limpiar_columna_numerica(df_temp[col])
+
+            # Colapsamos rangos demográficos (edades, ingresos) para liberar ~95% de RAM
+            df_temp = (
+                df_temp.groupby(['Periodo', 'Estado', 'Institución', 'Tipo de Cartera'], as_index=False)[cols_presentes]
+                .sum()
+            )
+            dfs_rc.append(df_temp)
+            del df_temp
+            gc.collect()
         except Exception as e:
             st.warning(f"No se pudo cargar {archivo_zip}: {e}")
 
     if dfs_rc:
         df_rc = pd.concat(dfs_rc, ignore_index=True)
+        del dfs_rc
+        gc.collect()
         df_master = pd.concat([df_viv, df_rc], ignore_index=True)
+        del df_viv, df_rc
     else:
         df_master = df_viv
 
-    df_master['Periodo'] = df_master['Periodo'].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
-
-    # PLANCHADO DE ESTADOS
-    df_master['Estado'] = df_master['Estado'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
-
-    # SANITIZACIÓN NUMÉRICA (Evita TypeError si los CSV traen textos, comas o guiones)
-    columnas_numericas = [
-        'Saldo Total', 'Número de Créditos', 'Etapa de Deterioro',
-        'Total de Saldo', 'Saldo Total H', 'Saldo Total M',
-        'Saldo Etapa 3', 'Saldo Etapa 3 H', 'Saldo Etapa 3 M',
-        'Total Creditos H', 'Total Creditos M'
-    ]
-    for col in columnas_numericas:
-        if col in df_master.columns:
-            df_master[col] = limpiar_columna_numerica(df_master[col])
-
-    # FILTRADO GLOBAL DE SECTOR (ELIMINAR BANCA DE DESARROLLO)
-    if 'Sector' in df_master.columns:
-        sector_limpio = df_master['Sector'].astype(str).str.upper().str.strip()
-        df_master = df_master[sector_limpio != 'BANCA DE DESARROLLO']
-
-    bancos_desarrollo = [
-        'BANOBRAS', 'SOCIEDAD HIPOTECARIA FEDERAL', 'NAFIN',
-        'BANCOMEXT', 'BANCO DEL BIENESTAR', 'BANJÉRCITO', 'BANJERCITO'
-    ]
-    inst_limpia = df_master['Institución'].astype(str).str.upper().str.strip()
-    df_master = df_master[~inst_limpia.isin(bancos_desarrollo)]
-
-    # FILTRADO Y MAYÚSCULAS DE CARTERAS CLAVE
-    df_master['Tipo de Cartera'] = df_master['Tipo de Cartera'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
-    carteras_validas = ['HIPOTECARIO', 'AUTOMOTRIZ', 'NÓMINA', 'PERSONALES', 'TARJETAS DE CRÉDITO']
-    df_master = df_master[df_master['Tipo de Cartera'].isin(carteras_validas)]
-
+    gc.collect()
     return df_master
 
 
@@ -263,7 +300,6 @@ df_agrupado = pd.DataFrame()
 
 if not df_plot.empty:
 
-    # LÓGICA MATEMÁTICA EN TIEMPO REAL
     if metrica_seleccionada == "IMOR":
         if cartera_seleccionada == "HIPOTECARIO":
             if genero_seleccionado == "Hombres":
@@ -273,7 +309,7 @@ if not df_plot.empty:
 
             df_plot['Saldo_Eval'] = df_plot['Saldo Total'].fillna(0)
             df_plot['CV_Eval'] = np.where(df_plot['Etapa de Deterioro'] == 3, df_plot['Saldo Total'], 0)
-        else:  # Consumo
+        else:
             if genero_seleccionado == "Hombres":
                 df_plot['Saldo_Eval'] = df_plot['Saldo Total H'].fillna(0)
                 df_plot['CV_Eval'] = df_plot['Saldo Etapa 3 H'].fillna(0)
@@ -293,7 +329,7 @@ if not df_plot.empty:
         df_agrupado = df_agrupado.sort_values(by=['Valor_Grafica', 'Institución'], ascending=[False, True]).reset_index(drop=True)
         df_agrupado['Rank_Final'] = np.arange(1, len(df_agrupado) + 1)
 
-    else:  # Saldo Total o Créditos
+    else:
         if cartera_seleccionada == "HIPOTECARIO":
             if genero_seleccionado == "Hombres":
                 df_plot = df_plot[df_plot['Género'] == 'Hombre']
@@ -301,7 +337,7 @@ if not df_plot.empty:
                 df_plot = df_plot[df_plot['Género'] == 'Mujer']
 
             df_plot['Valor_Grafica'] = df_plot[metrica_seleccionada].fillna(0)
-        else:  # Consumo
+        else:
             if metrica_seleccionada == "Saldo Total":
                 if genero_seleccionado == "Hombres":
                     df_plot['Valor_Grafica'] = df_plot['Saldo Total H'].fillna(0)
@@ -309,7 +345,7 @@ if not df_plot.empty:
                     df_plot['Valor_Grafica'] = df_plot['Saldo Total M'].fillna(0)
                 else:
                     df_plot['Valor_Grafica'] = df_plot['Total de Saldo'].fillna(0)
-            else:  # Número de Créditos
+            else:
                 if genero_seleccionado == "Hombres":
                     df_plot['Valor_Grafica'] = df_plot['Total Creditos H'].fillna(0)
                 elif genero_seleccionado == "Mujeres":
@@ -323,7 +359,6 @@ if not df_plot.empty:
 
         df_agrupado['Rank_Final'] = df_agrupado['Valor_Grafica'].rank(ascending=False, method='min')
 
-    # Aplicamos la nueva clasificación dinámica con traslape sobre las instituciones agrupadas
     if not df_agrupado.empty:
         clasificaciones = df_agrupado['Institución'].apply(lambda x: clasificar_institucion(x, cartera_seleccionada))
         df_agrupado['Grupo Bancario'] = [c[0] for c in clasificaciones]
@@ -366,7 +401,6 @@ if not df_agrupado.empty:
 
         df_final = df_final.sort_values(by='Rank_Final', ascending=True).copy()
 
-    # Punto 3: Etiqueta en barra con distintivo de origen (G7) o (Neobanco) cuando entra como Similar
     def formatear_etiqueta_barra(row):
         rank_str = f"# {int(row['Rank_Final'])}"
         if row['Grupo Bancario'] == 'Similares Seleccionados' and row['Grupo_Origen'] in ['G7', 'Neobanco']:
@@ -379,7 +413,6 @@ if not df_agrupado.empty:
     # 7. CONSTRUCCIÓN DE LA GRÁFICA + BANNER DINÁMICO
     # ==========================================================================
     if not df_final.empty:
-        # Punto 2: Banner dinámico en Streamlit según la cartera seleccionada
         aviso_traslape = construir_aviso_traslape(cartera_seleccionada)
         if aviso_traslape:
             st.info(aviso_traslape)
