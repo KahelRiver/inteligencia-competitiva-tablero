@@ -68,6 +68,10 @@ SIMILARES_POR_CARTERA = {
     },
 }
 
+ESTADOS_NO_CLASIFICADOS = {
+    'DESCONOCIDO', 'SIN CLASIFICAR', 'NO CLASIFICADO', 'NO IDENTIFICADO', 'NAN', 'NONE', ''
+}
+
 
 def obtener_grupo_origen(institucion_upper):
     if 'BANCOPPEL' in institucion_upper:
@@ -152,7 +156,7 @@ nivel = st.sidebar.radio("Nivel Geográfico", ["Nacional", "Estatal"])
 
 estado_seleccionado = None
 if nivel == "Estatal":
-    estados_disponibles = [est for est in df_master['Estado'].unique() if est != 'DESCONOCIDO']
+    estados_disponibles = [est for est in df_master['Estado'].unique() if est not in ESTADOS_NO_CLASIFICADOS]
     estado_seleccionado = st.sidebar.selectbox("Selecciona un Estado", sorted(estados_disponibles))
 
 periodo_seleccionado = st.sidebar.selectbox("Periodo", sorted(df_master['Periodo'].unique(), reverse=True))
@@ -162,12 +166,17 @@ metrica_seleccionada = st.sidebar.radio("Métrica a Evaluar", ["Saldo Total", "N
 genero_seleccionado = st.sidebar.selectbox("Género", ["Total", "Hombres", "Mujeres"])
 
 # ==============================================================================
-# 5. MOTOR INTELIGENTE ON-THE-FLY
+# 5. MOTOR INTELIGENTE ON-THE-FLY (EXCLUYE DESCONOCIDO / SIN CLASIFICAR)
 # ==============================================================================
-df_plot = df_master[
+df_corte = df_master[
     (df_master['Periodo'] == periodo_seleccionado) &
     (df_master['Tipo de Cartera'] == cartera_seleccionada)
 ].copy()
+
+# Separamos los registros no clasificados por entidad federativa
+mask_no_clasif = df_corte['Estado'].isin(ESTADOS_NO_CLASIFICADOS)
+df_no_clasif = df_corte[mask_no_clasif].copy()
+df_plot = df_corte[~mask_no_clasif].copy()
 
 if nivel == "Estatal":
     df_plot = df_plot[df_plot['Estado'] == estado_seleccionado]
@@ -310,7 +319,135 @@ if not df_agrupado.empty:
         )
 
         st.plotly_chart(fig, width='stretch')
+
+        # ======================================================================
+        # 8. TABLA DESPLEGABLE CON EL RANKING COMPLETO DE TODOS LOS BANCOS
+        # ======================================================================
+        with st.expander(f"📋 Ver ranking completo de todos los bancos ({len(df_agrupado)} instituciones)", expanded=False):
+            df_tabla = df_agrupado.sort_values(by=['Rank_Final', 'Institución'], ascending=[True, True]).copy()
+            df_tabla['Rank_Final'] = df_tabla['Rank_Final'].astype(int)
+
+            if metrica_seleccionada == "IMOR":
+                df_mostrar = df_tabla[[
+                    'Rank_Final', 'Institución', 'Grupo Bancario', 'Grupo_Origen',
+                    'Saldo_Eval', 'CV_Eval', 'Valor_Grafica'
+                ]].rename(columns={
+                    'Rank_Final': 'Posición',
+                    'Grupo_Origen': 'Clasificación Base',
+                    'Saldo_Eval': 'Saldo Total ($)',
+                    'CV_Eval': 'Cartera Etapa 3 ($)',
+                    'Valor_Grafica': 'IMOR (%)'
+                })
+
+                st.dataframe(
+                    df_mostrar,
+                    hide_index=True,
+                    width='stretch',
+                    column_config={
+                        'Posición': st.column_config.NumberColumn('Posición', format='#%d'),
+                        'Saldo Total ($)': st.column_config.NumberColumn('Saldo Total ($)', format='dollar'),
+                        'Cartera Etapa 3 ($)': st.column_config.NumberColumn('Cartera Etapa 3 ($)', format='dollar'),
+                        'IMOR (%)': st.column_config.NumberColumn('IMOR (%)', format='%.2f%%'),
+                    }
+                )
+
+            elif metrica_seleccionada == "Saldo Total":
+                total_sistema = df_tabla['Valor_Grafica'].sum()
+                df_tabla['Saldo_MDP'] = df_tabla['Valor_Grafica'] / 1_000_000
+                df_tabla['Participacion'] = (df_tabla['Valor_Grafica'] / total_sistema) * 100
+
+                df_mostrar = df_tabla[[
+                    'Rank_Final', 'Institución', 'Grupo Bancario', 'Grupo_Origen',
+                    'Saldo_MDP', 'Valor_Grafica', 'Participacion'
+                ]].rename(columns={
+                    'Rank_Final': 'Posición',
+                    'Grupo_Origen': 'Clasificación Base',
+                    'Saldo_MDP': 'Saldo (MDP)',
+                    'Valor_Grafica': 'Saldo Total ($)',
+                    'Participacion': 'Participación (%)'
+                })
+
+                st.dataframe(
+                    df_mostrar,
+                    hide_index=True,
+                    width='stretch',
+                    column_config={
+                        'Posición': st.column_config.NumberColumn('Posición', format='#%d'),
+                        'Saldo (MDP)': st.column_config.NumberColumn('Saldo (MDP)', format='dollar'),
+                        'Saldo Total ($)': st.column_config.NumberColumn('Saldo Total ($)', format='dollar'),
+                        'Participación (%)': st.column_config.NumberColumn('Participación (%)', format='%.2f%%'),
+                    }
+                )
+
+            else:  # Número de Créditos
+                total_sistema = df_tabla['Valor_Grafica'].sum()
+                df_tabla['Participacion'] = (df_tabla['Valor_Grafica'] / total_sistema) * 100
+
+                df_mostrar = df_tabla[[
+                    'Rank_Final', 'Institución', 'Grupo Bancario', 'Grupo_Origen',
+                    'Valor_Grafica', 'Participacion'
+                ]].rename(columns={
+                    'Rank_Final': 'Posición',
+                    'Grupo_Origen': 'Clasificación Base',
+                    'Valor_Grafica': 'Número de Créditos',
+                    'Participacion': 'Participación (%)'
+                })
+
+                st.dataframe(
+                    df_mostrar,
+                    hide_index=True,
+                    width='stretch',
+                    column_config={
+                        'Posición': st.column_config.NumberColumn('Posición', format='#%d'),
+                        'Número de Créditos': st.column_config.NumberColumn('Número de Créditos', format='localized'),
+                        'Participación (%)': st.column_config.NumberColumn('Participación (%)', format='%.2f%%'),
+                    }
+                )
     else:
         st.warning("No hay datos de instituciones con saldo mayor a cero para este filtro.")
 else:
     st.warning("No hay datos de instituciones con saldo mayor a cero para este filtro.")
+
+# ==============================================================================
+# 9. NOTA AL PIE SOBRE REGISTROS "DESCONOCIDO" / "SIN CLASIFICAR"
+# ==============================================================================
+if nivel == "Nacional":
+    st.divider()
+    if metrica_seleccionada == "Saldo Total":
+        col_saldo = (
+            'Saldo Total H' if genero_seleccionado == "Hombres"
+            else ('Saldo Total M' if genero_seleccionado == "Mujeres" else 'Total de Saldo')
+        )
+        saldo_nc = df_no_clasif[col_saldo].sum() if not df_no_clasif.empty else 0.0
+        st.caption(
+            f"📌 La base de datos reporta registros en **\"DESCONOCIDO\" / \"SIN CLASIFICAR\"** "
+            f"(excluidos de las gráficas y del ranking) con un saldo de **${saldo_nc:,.2f}** "
+            f"(**${saldo_nc / 1_000_000:,.2f} MDP**)."
+        )
+    elif metrica_seleccionada == "Número de Créditos":
+        col_cred = (
+            'Total Creditos H' if genero_seleccionado == "Hombres"
+            else ('Total Creditos M' if genero_seleccionado == "Mujeres" else 'Número de Créditos')
+        )
+        cred_nc = df_no_clasif[col_cred].sum() if not df_no_clasif.empty else 0.0
+        st.caption(
+            f"📌 La base de datos reporta registros en **\"DESCONOCIDO\" / \"SIN CLASIFICAR\"** "
+            f"(excluidos de las gráficas y del ranking) con **{cred_nc:,.0f} créditos**."
+        )
+    else:  # IMOR
+        col_saldo = (
+            'Saldo Total H' if genero_seleccionado == "Hombres"
+            else ('Saldo Total M' if genero_seleccionado == "Mujeres" else 'Total de Saldo')
+        )
+        col_cv = (
+            'Saldo Etapa 3 H' if genero_seleccionado == "Hombres"
+            else ('Saldo Etapa 3 M' if genero_seleccionado == "Mujeres" else 'Saldo Etapa 3')
+        )
+        saldo_nc = df_no_clasif[col_saldo].sum() if not df_no_clasif.empty else 0.0
+        cv_nc = df_no_clasif[col_cv].sum() if not df_no_clasif.empty else 0.0
+        imor_nc = (cv_nc / saldo_nc * 100) if saldo_nc > 0 else 0.0
+        st.caption(
+            f"📌 La base de datos reporta registros en **\"DESCONOCIDO\" / \"SIN CLASIFICAR\"** "
+            f"(excluidos de las gráficas y del ranking) con un saldo de **${saldo_nc:,.2f}** "
+            f"(**${saldo_nc / 1_000_000:,.2f} MDP**), cartera en Etapa 3 de **${cv_nc:,.2f}** y un IMOR de **{imor_nc:.2f}%**."
+        )
