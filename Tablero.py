@@ -49,7 +49,6 @@ SIMILARES_POR_CARTERA = {
     'NÓMINA': {
         'Bankaool': ['BANKAOOL', 'BANKOOL'],
         'Banregio': ['BANREGIO', 'BANCO REGIONAL'],
-        'Banco Azteca': ['AZTECA'],
         'Multiva': ['MULTIVA'],
     },
     'HIPOTECARIO': {
@@ -132,12 +131,14 @@ def construir_aviso_traslape(cartera):
         verbo = "se consideran"
 
     return (
-        f"**Criterio de agrupación ({cartera}):** Para esta cartera, {lista_txt} {verbo} "
+        f"ℹ️ **Criterio de agrupación ({cartera}):** Para esta cartera, {lista_txt} {verbo} "
         f"dentro del grupo **Similares Seleccionados**."
     )
 
 
+# ==============================================================================
 # 3. CARGA DE DATOS (2025 + 2026 HOMOLOGADOS)
+# ==============================================================================
 @st.cache_data
 def cargar_datos():
     # --- VIVIENDA (2025 + 2026) ---
@@ -177,7 +178,7 @@ def cargar_datos():
     else:
         df_master = df_viv
 
-    df_master['Periodo'] = df_master['Periodo'].astype(str).str.strip()
+    df_master['Periodo'] = df_master['Periodo'].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
 
     # PLANCHADO DE ESTADOS
     df_master['Estado'] = df_master['Estado'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
@@ -201,8 +202,13 @@ def cargar_datos():
 
     return df_master
 
+
+df_master = cargar_datos()
+
+# ==============================================================================
 # 4. CONSTRUCCIÓN DE LA BARRA LATERAL
-st.sidebar.header("Filtros del Tablero")
+# ==============================================================================
+st.sidebar.header("🎛️ Filtros del Tablero")
 
 nivel = st.sidebar.radio("Nivel Geográfico", ["Nacional", "Estatal"])
 
@@ -217,7 +223,9 @@ cartera_seleccionada = st.sidebar.selectbox("Tipo de Cartera (Producto)", sorted
 metrica_seleccionada = st.sidebar.radio("Métrica a Evaluar", ["Saldo Total", "Número de Créditos", "IMOR"])
 genero_seleccionado = st.sidebar.selectbox("Género", ["Total", "Hombres", "Mujeres"])
 
+# ==============================================================================
 # 5. MOTOR INTELIGENTE ON-THE-FLY (Calcula Rankings e IMOR en vivo)
+# ==============================================================================
 df_filtrado = df_master[
     (df_master['Periodo'] == periodo_seleccionado) &
     (df_master['Tipo de Cartera'] == cartera_seleccionada)
@@ -296,7 +304,9 @@ if not df_plot.empty:
         df_agrupado['Grupo Bancario'] = [c[0] for c in clasificaciones]
         df_agrupado['Grupo_Origen'] = [c[1] for c in clasificaciones]
 
+# ==============================================================================
 # 6. LÓGICA DE TOP 5 + PROXIMIDAD BANCOPPEL
+# ==============================================================================
 if not df_agrupado.empty:
 
     bancoppel_data = df_agrupado[df_agrupado['Grupo Bancario'] == 'BanCoppel']
@@ -340,7 +350,9 @@ if not df_agrupado.empty:
 
     df_final['Etiqueta_Barra'] = df_final.apply(formatear_etiqueta_barra, axis=1)
 
+    # ==========================================================================
     # 7. CONSTRUCCIÓN DE LA GRÁFICA + BANNER DINÁMICO
+    # ==========================================================================
     if not df_final.empty:
         # Punto 2: Banner dinámico en Streamlit según la cartera seleccionada
         aviso_traslape = construir_aviso_traslape(cartera_seleccionada)
@@ -373,7 +385,7 @@ if not df_agrupado.empty:
 
         fig.update_layout(
             yaxis={'categoryorder': 'array', 'categoryarray': df_plot_visual['Institución']},
-            xaxis={'range': [0, max_valor * 1.18]},  # Margen derecho para que no se corten etiquetas largas
+            xaxis={'range': [0, max_valor * 1.18]},
             height=600,
             showlegend=True,
             xaxis_title=metrica_seleccionada + (" (%)" if metrica_seleccionada == "IMOR" else ""),
