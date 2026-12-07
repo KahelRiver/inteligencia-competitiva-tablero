@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.express as px
+import openpyxl
 import zipfile
 import gc
 
@@ -131,49 +132,115 @@ def construir_aviso_traslape(cartera):
     )
 
 
-def limpiar_columna_numerica(serie):
+def a_flotante(valor):
+    if valor is None:
+        return 0.0
+    if isinstance(valor, (int, float)):
+        return 0.0 if np.isnan(valor) else float(valor)
+    limpio = str(valor).replace('$', '').replace(',', '').strip()
+    try:
+        return float(limpio)
+    except ValueError:
+        return 0.0
+
+
+def limpiar_serie_numerica(serie):
     if pd.api.types.is_numeric_dtype(serie):
-        return pd.to_numeric(serie, downcast='float').fillna(0)
+        return serie.fillna(0).astype('float32')
     limpia = (
         serie.astype(str)
         .str.replace('$', '', regex=False)
         .str.replace(',', '', regex=False)
         .str.strip()
     )
-    return pd.to_numeric(limpia, errors='coerce').fillna(0)
+    return pd.to_numeric(limpia, errors='coerce').fillna(0).astype('float32')
 
 
-def filtrar_base_comun(df):
-    if 'Institucion' in df.columns:
-        df = df.rename(columns={'Institucion': 'Institución'})
+def leer_vivienda_streaming(archivo):
+    """Lee archivos Excel grandes fila por fila sin cargar todo el XML en RAM."""
+    wb = openpyxl.load_workbook(archivo, read_only=True, data_only=True)
+    ws = wb['Base_Maestra'] if 'Base_Maestra' in wb.sheetnames else wb.active
+    filas = ws.iter_rows(values_only=True)
 
-    if 'Sector' in df.columns:
-        df = df[df['Sector'].astype(str).str.upper().str.strip() != 'BANCA DE DESARROLLO']
-        df = df.drop(columns=['Sector'])
+    encabezados = [str(h).strip() if h is not None else '' for h in next(filas)]
+    idx_map = {nombre: i for i, nombre in enumerate(encabezados)}
 
-    inst_limpia = df['Institución'].astype(str).str.upper().str.strip()
-    df = df[~inst_limpia.isin(BANCOS_DESARROLLO)]
+    idx_periodo = idx_map.get('Periodo')
+    idx_estado = idx_map.get('Estado')
+    idx_sector = idx_map.get('Sector')
+    idx_inst = idx_map.get('Institución', idx_map.get('Institucion'))
+    idx_cartera = idx_map.get('Tipo de Cartera')
+    idx_genero = idx_map.get('Género', idx_map.get('Genero'))
+    idx_etapa = idx_map.get('Etapa de Deterioro')
+    idx_saldo = idx_map.get('Saldo Total')
+    idx_cred = idx_map.get('Número de Créditos', idx_map.get('Numero de Creditos'))
 
-    df['Tipo de Cartera'] = df['Tipo de Cartera'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
-    df = df[df['Tipo de Cartera'].isin(CARTERAS_VALIDAS)]
+    acumulado = {}
+    for fila in filas:
+        if idx_sector is not None and fila[idx_sector] is not None:
+            if str(fila[idx_sector]).upper().strip() == 'BANCA DE DESARROLLO':
+                continue
 
-    df['Periodo'] = df['Periodo'].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
-    df['Estado'] = df['Estado'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
-    df['Institución'] = df['Institución'].astype(str).str.strip()
-    return df
+        inst_raw = fila[idx_inst] if idx_inst is not None else None
+        if inst_raw is None:
+            continue
+        inst_str = str(inst_raw).strip()
+        if inst_str.upper() in BANCOS_DESARROLLO:
+            continue
+
+        cart_raw = fila[idx_cartera] if idx_cartera is not None else None
+        if cart_raw is None:
+            continue
+        cartera = str(cart_raw).upper().strip()
+        if cartera not in CARTERAS_VALIDAS:
+            continue
+
+        per_raw = fila[idx_periodo] if idx_periodo is not None else None
+        if per_raw is None:
+            continue
+        periodo = str(per_raw).replace('.0', '').strip()
+
+        est_raw = fila[idx_estado] if idx_estado is not None else None
+        estado = str(est_raw).upper().strip() if est_raw is not None else 'DESCONOCIDO'
+
+        gen_raw = fila[idx_genero] if idx_genero is not None else None
+        genero = str(gen_raw).strip() if gen_raw is not None else 'Desconocido'
+
+        etapa = int(a_flotante(fila[idx_etapa])) if idx_etapa is not None else 0
+        saldo = a_flotante(fila[idx_saldo]) if idx_saldo is not None else 0.0
+        creditos = a_flotante(fila[idx_cred]) if idx_cred is not None else 0.0
+
+        llave = (periodo, estado, inst_str, cartera, genero, etapa)
+        if llave in acumulado:
+            acumulado[llave][0] += saldo
+            acumulado[llave][1] += creditos
+        else:
+            acumulado[llave] = [saldo, creditos]
+
+    wb.close()
+
+    registros = [
+        (k[0], k[1], k[2], k[3], k[4], k[5], v[0], v[1])
+        for k, v in acumulado.items()
+    ]
+    df_res = pd.DataFrame(
+        registros,
+        columns=[
+            'Periodo', 'Estado', 'Institución', 'Tipo de Cartera',
+            'Género', 'Etapa de Deterioro', 'Saldo Total', 'Número de Créditos'
+        ]
+    )
+    df_res['Saldo Total'] = df_res['Saldo Total'].astype('float32')
+    df_res['Número de Créditos'] = df_res['Número de Créditos'].astype('float32')
+    return df_res
 
 
 # ==============================================================================
-# 3. CARGA DE DATOS OPTIMIZADA EN MEMORIA (2025 + 2026)
+# 3. CARGA DE DATOS ULTRALIGERA (2025 + 2026)
 # ==============================================================================
 @st.cache_data
 def cargar_datos():
-    # --- VIVIENDA (Solo columnas necesarias + pre-agrupación) ---
-    cols_viv = {
-        'Periodo', 'Estado', 'Sector', 'Institución', 'Institucion',
-        'Tipo de Cartera', 'Género', 'Etapa de Deterioro',
-        'Saldo Total', 'Número de Créditos'
-    }
+    # --- VIVIENDA (Streaming sin cargar XML completo) ---
     archivos_viv = [
         'Base_Maestra_Vivienda_2025_VF4.xlsx',
         'Base_Maestra_Vivienda_2026_VF4.xlsx'
@@ -181,25 +248,7 @@ def cargar_datos():
     dfs_viv = []
     for archivo in archivos_viv:
         try:
-            df_temp = pd.read_excel(
-                archivo,
-                sheet_name='Base_Maestra',
-                usecols=lambda c: str(c).strip() in cols_viv
-            )
-            df_temp = filtrar_base_comun(df_temp)
-            for col in ['Saldo Total', 'Número de Créditos', 'Etapa de Deterioro']:
-                if col in df_temp.columns:
-                    df_temp[col] = limpiar_columna_numerica(df_temp[col])
-            df_temp['Género'] = df_temp['Género'].fillna('Desconocido').astype(str).str.strip()
-
-            df_temp = (
-                df_temp.groupby(
-                    ['Periodo', 'Estado', 'Institución', 'Tipo de Cartera', 'Género', 'Etapa de Deterioro'],
-                    as_index=False
-                )[['Saldo Total', 'Número de Créditos']].sum()
-            )
-            dfs_viv.append(df_temp)
-            del df_temp
+            dfs_viv.append(leer_vivienda_streaming(archivo))
             gc.collect()
         except Exception as e:
             st.warning(f"No se pudo cargar {archivo}: {e}")
@@ -208,7 +257,7 @@ def cargar_datos():
     del dfs_viv
     gc.collect()
 
-    # --- CONSUMO RC_ALL (Solo 15 columnas + pre-agrupación por Estado/Banco) ---
+    # --- CONSUMO RC_ALL (Lectura por bloques de 40,000 filas) ---
     cols_rc = {
         'Periodo', 'Estado', 'Sector', 'Institución', 'Institucion',
         'Tipo de Cartera', 'Total de Saldo', 'Saldo Etapa 3',
@@ -224,37 +273,65 @@ def cargar_datos():
         'RC_ALL_Cruce_Demografico(VF4)_2025.csv.zip',
         'RC_ALL_Cruce_Demografico(VF4)_2026.csv.zip'
     ]
-    dfs_rc = []
+    bloques_agrupados = []
+
     for archivo_zip in archivos_rc:
         try:
             with zipfile.ZipFile(archivo_zip, 'r') as z:
                 archivo_csv = [f for f in z.namelist() if f.endswith('.csv') and '__MACOSX' not in f][0]
                 with z.open(archivo_csv) as f:
-                    df_temp = pd.read_csv(
+                    lector = pd.read_csv(
                         f,
                         low_memory=False,
+                        chunksize=40000,
                         usecols=lambda c: str(c).strip() in cols_rc
                     )
-            df_temp = filtrar_base_comun(df_temp)
-            cols_presentes = [c for c in num_cols_rc if c in df_temp.columns]
-            for col in cols_presentes:
-                df_temp[col] = limpiar_columna_numerica(df_temp[col])
+                    for chunk in lector:
+                        chunk.columns = [str(c).strip() for c in chunk.columns]
+                        if 'Institucion' in chunk.columns:
+                            chunk = chunk.rename(columns={'Institucion': 'Institución'})
 
-            # Colapsamos rangos demográficos (edades, ingresos) para liberar ~95% de RAM
-            df_temp = (
-                df_temp.groupby(['Periodo', 'Estado', 'Institución', 'Tipo de Cartera'], as_index=False)[cols_presentes]
-                .sum()
-            )
-            dfs_rc.append(df_temp)
-            del df_temp
+                        if 'Sector' in chunk.columns:
+                            chunk = chunk[chunk['Sector'].astype(str).str.upper().str.strip() != 'BANCA DE DESARROLLO']
+                            chunk = chunk.drop(columns=['Sector'])
+
+                        inst_upper = chunk['Institución'].astype(str).str.upper().str.strip()
+                        chunk = chunk[~inst_upper.isin(BANCOS_DESARROLLO)]
+
+                        chunk['Tipo de Cartera'] = chunk['Tipo de Cartera'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
+                        chunk = chunk[chunk['Tipo de Cartera'].isin(CARTERAS_VALIDAS)]
+
+                        if chunk.empty:
+                            continue
+
+                        chunk['Periodo'] = chunk['Periodo'].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
+                        chunk['Estado'] = chunk['Estado'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
+                        chunk['Institución'] = chunk['Institución'].astype(str).str.strip()
+
+                        cols_presentes = [c for c in num_cols_rc if c in chunk.columns]
+                        for col in cols_presentes:
+                            chunk[col] = limpiar_serie_numerica(chunk[col])
+
+                        agrupado_chunk = (
+                            chunk.groupby(['Periodo', 'Estado', 'Institución', 'Tipo de Cartera'], as_index=False)[cols_presentes]
+                            .sum()
+                        )
+                        bloques_agrupados.append(agrupado_chunk)
+                        del chunk
             gc.collect()
         except Exception as e:
             st.warning(f"No se pudo cargar {archivo_zip}: {e}")
 
-    if dfs_rc:
-        df_rc = pd.concat(dfs_rc, ignore_index=True)
-        del dfs_rc
+    if bloques_agrupados:
+        df_rc = pd.concat(bloques_agrupados, ignore_index=True)
+        del bloques_agrupados
         gc.collect()
+
+        cols_num_final = [c for c in num_cols_rc if c in df_rc.columns]
+        df_rc = (
+            df_rc.groupby(['Periodo', 'Estado', 'Institución', 'Tipo de Cartera'], as_index=False)[cols_num_final]
+            .sum()
+        )
         df_master = pd.concat([df_viv, df_rc], ignore_index=True)
         del df_viv, df_rc
     else:
