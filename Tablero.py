@@ -231,7 +231,6 @@ df_agrupado, df_no_clasif = calcular_ranking_periodo(
     nivel, estado_seleccionado, metrica_seleccionada, genero_seleccionado
 )
 
-# Calculamos el mismo corte para el año anterior (ej. 202606 -> 202506)
 try:
     periodo_anterior = str(int(periodo_seleccionado) - 100)
 except ValueError:
@@ -244,7 +243,6 @@ df_agrupado_ant, _ = calcular_ranking_periodo(
 hay_comparativo_anual = not df_agrupado_ant.empty
 
 if not df_agrupado.empty:
-    # Cruzamos el ranking del año anterior
     if hay_comparativo_anual:
         mapa_rank_ant = df_agrupado_ant.set_index('Institución')['Rank_Final'].to_dict()
         df_agrupado['Rank_Anterior'] = df_agrupado['Institución'].map(mapa_rank_ant)
@@ -276,14 +274,14 @@ if not df_agrupado.empty:
     df_agrupado['Hover_Comparativo'] = [m[2] for m in movimientos]
 
     clasificaciones = df_agrupado['Institución'].apply(lambda x: clasificar_institucion(x, cartera_seleccionada))
-    df_agrupado['Grupo Bancario'] = [c[0] for c in clasificaciones]
-    df_agrupado['Grupo_Origen'] = [c[1] for c in clasificaciones]
+    df_agrupado['Criterio_Cartera'] = [c[0] for c in clasificaciones]
+    df_agrupado['Grupo_Bancario_Base'] = [c[1] for c in clasificaciones]
 
 # ==============================================================================
 # 6. LÓGICA DE TOP 5 + PROXIMIDAD BANCOPPEL
 # ==============================================================================
 if not df_agrupado.empty:
-    bancoppel_data = df_agrupado[df_agrupado['Grupo Bancario'] == 'BanCoppel']
+    bancoppel_data = df_agrupado[df_agrupado['Criterio_Cartera'] == 'BanCoppel']
 
     if metrica_seleccionada == "IMOR":
         top_5 = df_agrupado.nsmallest(5, 'Rank_Final').copy()
@@ -311,8 +309,8 @@ if not df_agrupado.empty:
 
     def formatear_etiqueta_barra(row):
         base = f"# {int(row['Rank_Final'])}"
-        if row['Grupo Bancario'] == 'Similares Seleccionados' and row['Grupo_Origen'] in ['G7', 'Neobanco']:
-            base = f"{base} ({row['Grupo_Origen']})"
+        if row['Criterio_Cartera'] == 'Similares Seleccionados' and row['Grupo_Bancario_Base'] in ['G7', 'Neobanco']:
+            base = f"{base} ({row['Grupo_Bancario_Base']})"
         if row['Delta_Corto']:
             return f"{base} | {row['Delta_Corto']}"
         return base
@@ -346,8 +344,9 @@ if not df_agrupado.empty:
             y='Institución',
             orientation='h',
             text='Etiqueta_Barra',
-            color='Grupo Bancario',
-            custom_data=['Grupo Bancario', 'Grupo_Origen', 'Hover_Comparativo'],
+            color='Criterio_Cartera',
+            labels={'Criterio_Cartera': 'Criterio para esta Cartera'},
+            custom_data=['Criterio_Cartera', 'Grupo_Bancario_Base', 'Hover_Comparativo'],
             color_discrete_map=colores_grupos,
             title=f"Ranking {nivel} - {metrica_seleccionada} ({cartera_seleccionada} - {genero_seleccionado} | {periodo_seleccionado}{subtitulo_yoy})"
         )
@@ -368,8 +367,8 @@ if not df_agrupado.empty:
                 '<b>%{y}</b><br>'
                 'Ranking Actual: %{text}<br>'
                 'Comparativo Anual: %{customdata[2]}<br>'
-                'Grupo en Gráfica: %{customdata[0]}<br>'
-                'Clasificación Base: %{customdata[1]}<br>'
+                'Criterio para esta Cartera: %{customdata[0]}<br>'
+                'Grupo Bancario: %{customdata[1]}<br>'
                 'Valor: ' + formato_hover + '<extra></extra>'
             )
         )
@@ -394,13 +393,14 @@ if not df_agrupado.empty:
             df_tabla = df_tabla.rename(columns={
                 'Pos. Año Ant.': col_label_ant,
                 'Delta_Tabla': 'Var. Ranking',
-                'Grupo_Origen': 'Clasificación Base'
+                'Criterio_Cartera': 'Criterio para esta Cartera',
+                'Grupo_Bancario_Base': 'Grupo Bancario'
             })
 
             if metrica_seleccionada == "IMOR":
                 df_mostrar = df_tabla[[
                     'Posición', col_label_ant, 'Var. Ranking',
-                    'Institución', 'Grupo Bancario', 'Clasificación Base',
+                    'Institución', 'Criterio para esta Cartera', 'Grupo Bancario',
                     'Saldo_Eval', 'CV_Eval', 'Valor_Grafica'
                 ]].rename(columns={
                     'Saldo_Eval': 'Saldo Total ($)',
@@ -427,7 +427,7 @@ if not df_agrupado.empty:
 
                 df_mostrar = df_tabla[[
                     'Posición', col_label_ant, 'Var. Ranking',
-                    'Institución', 'Grupo Bancario', 'Clasificación Base',
+                    'Institución', 'Criterio para esta Cartera', 'Grupo Bancario',
                     'Saldo_MDP', 'Valor_Grafica', 'Participacion'
                 ]].rename(columns={
                     'Saldo_MDP': 'Saldo (MDP)',
@@ -453,7 +453,7 @@ if not df_agrupado.empty:
 
                 df_mostrar = df_tabla[[
                     'Posición', col_label_ant, 'Var. Ranking',
-                    'Institución', 'Grupo Bancario', 'Clasificación Base',
+                    'Institución', 'Criterio para esta Cartera', 'Grupo Bancario',
                     'Valor_Grafica', 'Participacion'
                 ]].rename(columns={
                     'Valor_Grafica': 'Número de Créditos',
