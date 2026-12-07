@@ -136,6 +136,19 @@ def construir_aviso_traslape(cartera):
     )
 
 
+def limpiar_columna_numerica(serie):
+    """Convierte columnas mixtas o con formato de texto ($, comas, guiones) a número puro."""
+    if pd.api.types.is_numeric_dtype(serie):
+        return serie.fillna(0)
+    limpia = (
+        serie.astype(str)
+        .str.replace('$', '', regex=False)
+        .str.replace(',', '', regex=False)
+        .str.strip()
+    )
+    return pd.to_numeric(limpia, errors='coerce').fillna(0)
+
+
 # ==============================================================================
 # 3. CARGA DE DATOS (2025 + 2026 HOMOLOGADOS)
 # ==============================================================================
@@ -182,6 +195,17 @@ def cargar_datos():
 
     # PLANCHADO DE ESTADOS
     df_master['Estado'] = df_master['Estado'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
+
+    # SANITIZACIÓN NUMÉRICA (Evita TypeError si los CSV traen textos, comas o guiones)
+    columnas_numericas = [
+        'Saldo Total', 'Número de Créditos', 'Etapa de Deterioro',
+        'Total de Saldo', 'Saldo Total H', 'Saldo Total M',
+        'Saldo Etapa 3', 'Saldo Etapa 3 H', 'Saldo Etapa 3 M',
+        'Total Creditos H', 'Total Creditos M'
+    ]
+    for col in columnas_numericas:
+        if col in df_master.columns:
+            df_master[col] = limpiar_columna_numerica(df_master[col])
 
     # FILTRADO GLOBAL DE SECTOR (ELIMINAR BANCA DE DESARROLLO)
     if 'Sector' in df_master.columns:
@@ -294,6 +318,7 @@ if not df_plot.empty:
                     df_plot['Valor_Grafica'] = df_plot['Número de Créditos'].fillna(0)
 
         df_agrupado = df_plot.groupby(['Institución'], as_index=False)['Valor_Grafica'].sum()
+        df_agrupado['Valor_Grafica'] = pd.to_numeric(df_agrupado['Valor_Grafica'], errors='coerce').fillna(0)
         df_agrupado = df_agrupado[df_agrupado['Valor_Grafica'] > 0]
 
         df_agrupado['Rank_Final'] = df_agrupado['Valor_Grafica'].rank(ascending=False, method='min')
