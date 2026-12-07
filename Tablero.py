@@ -137,26 +137,47 @@ def construir_aviso_traslape(cartera):
     )
 
 
-# 3. CARGA DE DATOS
+# 3. CARGA DE DATOS (2025 + 2026 HOMOLOGADOS)
 @st.cache_data
 def cargar_datos():
-    df_viv = pd.read_excel('Base_Maestra_Vivienda_2026_VF4.xlsx', sheet_name='Base_Maestra')
+    # --- VIVIENDA (2025 + 2026) ---
+    archivos_viv = [
+        'Base_Maestra_Vivienda_2025_VF4.xlsx',
+        'Base_Maestra_Vivienda_2026_VF4.xlsx'
+    ]
+    dfs_viv = []
+    for archivo in archivos_viv:
+        try:
+            dfs_viv.append(pd.read_excel(archivo, sheet_name='Base_Maestra'))
+        except Exception as e:
+            st.warning(f"No se pudo cargar {archivo}: {e}")
+    df_viv = pd.concat(dfs_viv, ignore_index=True) if dfs_viv else pd.DataFrame()
 
-    try:
-        # Explorar el ZIP para ignorar archivos ocultos de Mac y leer solo el CSV
-        with zipfile.ZipFile('RC_ALL_Cruce_Demografico(VF4)_2026.csv.zip', 'r') as z:
-            archivo_csv = [f for f in z.namelist() if f.endswith('.csv') and '__MACOSX' not in f][0]
-            with z.open(archivo_csv) as f:
-                df_rc = pd.read_csv(f, low_memory=False)
+    # --- CONSUMO RC_ALL (2025 + 2026) ---
+    archivos_rc = [
+        'RC_ALL_Cruce_Demografico(VF4)_2025.csv.zip',
+        'RC_ALL_Cruce_Demografico(VF4)_2026.csv.zip'
+    ]
+    dfs_rc = []
+    for archivo_zip in archivos_rc:
+        try:
+            with zipfile.ZipFile(archivo_zip, 'r') as z:
+                archivo_csv = [f for f in z.namelist() if f.endswith('.csv') and '__MACOSX' not in f][0]
+                with z.open(archivo_csv) as f:
+                    df_temp = pd.read_csv(f, low_memory=False)
+                    if 'Institucion' in df_temp.columns:
+                        df_temp = df_temp.rename(columns={'Institucion': 'Institución'})
+                    dfs_rc.append(df_temp)
+        except Exception as e:
+            st.warning(f"No se pudo cargar {archivo_zip}: {e}")
 
-        if 'Institucion' in df_rc.columns:
-            df_rc = df_rc.rename(columns={'Institucion': 'Institución'})
+    if dfs_rc:
+        df_rc = pd.concat(dfs_rc, ignore_index=True)
         df_master = pd.concat([df_viv, df_rc], ignore_index=True)
-    except Exception as e:
-        st.warning(f"No se pudo cargar el archivo de Consumo. Mostrando solo Vivienda. Detalle: {e}")
+    else:
         df_master = df_viv
 
-    df_master['Periodo'] = df_master['Periodo'].astype(str)
+    df_master['Periodo'] = df_master['Periodo'].astype(str).str.strip()
 
     # PLANCHADO DE ESTADOS
     df_master['Estado'] = df_master['Estado'].fillna('DESCONOCIDO').astype(str).str.upper().str.strip()
@@ -179,9 +200,6 @@ def cargar_datos():
     df_master = df_master[df_master['Tipo de Cartera'].isin(carteras_validas)]
 
     return df_master
-
-
-df_master = cargar_datos()
 
 # 4. CONSTRUCCIÓN DE LA BARRA LATERAL
 st.sidebar.header("Filtros del Tablero")
