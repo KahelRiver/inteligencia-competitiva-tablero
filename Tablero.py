@@ -9,7 +9,7 @@ st.set_page_config(page_title="Tablero Competitivo", layout="wide", initial_side
 st.title("Inteligencia Competitiva: Top 5 + Proximidad BanCoppel")
 
 # ==============================================================================
-# 2. CONFIGURACIÓN EDITABLE DE GRUPOS BANCARIOS (ACTUALIZAR CADA BIMESTRE)
+# 2. CONFIGURACIÓN EDITABLE DE SEGMENTOS Y SIMILARES (ACTUALIZAR CADA CORTE)
 # ==============================================================================
 BANCOS_G7 = {
     'BBVA': ['BBVA'],
@@ -43,6 +43,7 @@ SIMILARES_POR_CARTERA = {
     'NÓMINA': {
         'Bankaool': ['BANKAOOL', 'BANKOOL'],
         'Banregio': ['BANREGIO', 'BANCO REGIONAL'],
+        'Banco Azteca': ['AZTECA'],
         'Multiva': ['MULTIVA'],
     },
     'HIPOTECARIO': {
@@ -128,8 +129,28 @@ def construir_aviso_traslape(cartera):
     )
 
 
-def calcular_ranking_periodo(df_base, periodo, cartera, nivel, estado, metrica, genero):
+def calcular_ranking_periodo(df_base, df_imora_base, periodo, cartera, nivel, estado, metrica, genero):
     """Calcula el ranking de instituciones para un periodo específico bajo los filtros activos."""
+    if metrica == "IMORA":
+        if df_imora_base.empty:
+            return pd.DataFrame(), pd.DataFrame()
+
+        df_corte = df_imora_base[
+            (df_imora_base['Periodo'] == periodo) &
+            (df_imora_base['Tipo de Cartera'] == cartera)
+        ].copy()
+
+        if df_corte.empty:
+            return pd.DataFrame(), pd.DataFrame()
+
+        cols_base = ['Institución', 'Sector_Regulatorio', 'IMORA_Pct']
+        cols_extra = [c for c in ['Cartera_Total', 'Cartera_Etapa3', 'Castigos_12M'] if c in df_corte.columns]
+
+        df_rank = df_corte[cols_base + cols_extra].rename(columns={'IMORA_Pct': 'Valor_Grafica'})
+        df_rank = df_rank.sort_values(by=['Valor_Grafica', 'Institución'], ascending=[False, True]).reset_index(drop=True)
+        df_rank['Rank_Final'] = np.arange(1, len(df_rank) + 1)
+        return df_rank, pd.DataFrame()
+
     df_corte = df_base[
         (df_base['Periodo'] == periodo) &
         (df_base['Tipo de Cartera'] == cartera)
@@ -187,7 +208,7 @@ def calcular_ranking_periodo(df_base, periodo, cartera, nivel, estado, metrica, 
 
 
 # ==============================================================================
-# 3. CARGA DE DATOS COMPACTOS (2025 + 2026 EN < 20 MB DE RAM)
+# 3. CARGA DE DATOS COMPACTOS (2025 + 2026 EN < 25 MB DE RAM)
 # ==============================================================================
 @st.cache_data
 def cargar_datos():
@@ -203,12 +224,34 @@ def cargar_datos():
     return df
 
 
+@st.cache_data
+def cargar_datos_imora():
+    try:
+        with zipfile.ZipFile('IMORA_Nacional_2025_2026.csv.zip', 'r') as z:
+            archivo_csv = [f for f in z.namelist() if f.endswith('.csv') and '__MACOSX' not in f][0]
+            with z.open(archivo_csv) as f:
+                df = pd.read_csv(f)
+        df['Periodo'] = df['Periodo'].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
+        df['Institución'] = df['Institución'].astype(str).str.strip()
+        df['Tipo de Cartera'] = df['Tipo de Cartera'].astype(str).str.upper().str.strip()
+        df['Sector_Regulatorio'] = df['Sector_Regulatorio'].astype(str).str.strip()
+        return df
+    except FileNotFoundError:
+        return pd.DataFrame()
+
+
 df_master = cargar_datos()
+df_imora = cargar_datos_imora()
 
 # ==============================================================================
 # 4. CONSTRUCCIÓN DE LA BARRA LATERAL
 # ==============================================================================
 st.sidebar.header("🎛️ Filtros del Tablero")
+
+metrica_seleccionada = st.sidebar.radio(
+    "Métrica a Evaluar",
+    ["Saldo Total", "Número de Créditos", "IMOR", "IMORA"]
+)
 
 nivel = st.sidebar.radio("Nivel Geográfico", ["Nacional", "Estatal"])
 
@@ -217,17 +260,28 @@ if nivel == "Estatal":
     estados_disponibles = [est for est in df_master['Estado'].unique() if est not in ESTADOS_NO_CLASIFICADOS]
     estado_seleccionado = st.sidebar.selectbox("Selecciona un Estado", sorted(estados_disponibles))
 
-periodo_seleccionado = st.sidebar.selectbox("Periodo", sorted(df_master['Periodo'].unique(), reverse=True))
-cartera_seleccionada = st.sidebar.selectbox("Tipo de Cartera (Producto)", sorted(df_master['Tipo de Cartera'].unique()))
+if metrica_seleccionada == "IMORA" and not df_imora.empty:
+    periodos_disp = sorted(df_imora['Periodo'].unique(), reverse=True)
+    carteras_disp = sorted(df_imora['Tipo de Cartera'].unique())
+else:
+    periodos_disp = sorted(df_master['Periodo'].unique(), reverse=True)
+    carteras_disp = sorted(df_master['Tipo de Cartera'].unique())
 
-metrica_seleccionada = st.sidebar.radio("Métrica a Evaluar", ["Saldo Total", "Número de Créditos", "IMOR"])
+periodo_seleccionado = st.sidebar.selectbox("Periodo", periodos_disp)
+cartera_seleccionada = st.sidebar.selectbox("Tipo de Cartera (Producto)", carteras_disp)
 genero_seleccionado = st.sidebar.selectbox("Género", ["Total", "Hombres", "Mujeres"])
+
+if metrica_seleccionada == "IMORA" and (nivel == "Estatal" or genero_seleccionado != "Total"):
+    st.warning(
+        "📌 La CNBV publica el **IMORA** (Serie Histórica) únicamente consolidado a nivel **Nacional Total** "
+        "(sin desglose por entidad federativa ni género). Se muestran las cifras nacionales totales."
+    )
 
 # ==============================================================================
 # 5. MOTOR INTELIGENTE ON-THE-FLY + COMPARATIVO INTERANUAL (YoY)
 # ==============================================================================
 df_agrupado, df_no_clasif = calcular_ranking_periodo(
-    df_master, periodo_seleccionado, cartera_seleccionada,
+    df_master, df_imora, periodo_seleccionado, cartera_seleccionada,
     nivel, estado_seleccionado, metrica_seleccionada, genero_seleccionado
 )
 
@@ -237,7 +291,7 @@ except ValueError:
     periodo_anterior = ""
 
 df_agrupado_ant, _ = calcular_ranking_periodo(
-    df_master, periodo_anterior, cartera_seleccionada,
+    df_master, df_imora, periodo_anterior, cartera_seleccionada,
     nivel, estado_seleccionado, metrica_seleccionada, genero_seleccionado
 )
 hay_comparativo_anual = not df_agrupado_ant.empty
@@ -257,7 +311,7 @@ if not df_agrupado.empty:
 
         rank_act = int(row['Rank_Final'])
         rank_ant = int(row['Rank_Anterior'])
-        delta = rank_ant - rank_act  # Positivo = subió lugares en el ranking
+        delta = rank_ant - rank_act
 
         if delta > 0:
             flecha = f"🟢 +{delta}"
@@ -283,7 +337,7 @@ if not df_agrupado.empty:
 if not df_agrupado.empty:
     bancoppel_data = df_agrupado[df_agrupado['Criterio_Cartera'] == 'BanCoppel']
 
-    if metrica_seleccionada == "IMOR":
+    if metrica_seleccionada in ["IMOR", "IMORA"]:
         top_5 = df_agrupado.nsmallest(5, 'Rank_Final').copy()
         df_final = top_5.copy()
         if not bancoppel_data.empty:
@@ -333,7 +387,11 @@ if not df_agrupado.empty:
             'Neobancos': '#9EBA58'
         }
 
-        formato_hover = '%{x:.2f}%' if metrica_seleccionada == "IMOR" else '%{x:,.0f}'
+        es_tasa = metrica_seleccionada in ["IMOR", "IMORA"]
+        formato_hover = '%{x:.2f}%' if es_tasa else '%{x:,.0f}'
+        nivel_titulo = "Nacional" if metrica_seleccionada == "IMORA" else nivel
+        genero_titulo = "Total" if metrica_seleccionada == "IMORA" else genero_seleccionado
+
         df_plot_visual = df_final.iloc[::-1].copy()
         max_valor = df_plot_visual['Valor_Grafica'].max()
 
@@ -348,7 +406,7 @@ if not df_agrupado.empty:
             labels={'Criterio_Cartera': 'Criterio para esta Cartera'},
             custom_data=['Criterio_Cartera', 'Grupo_Bancario_Base', 'Hover_Comparativo'],
             color_discrete_map=colores_grupos,
-            title=f"Ranking {nivel} - {metrica_seleccionada} ({cartera_seleccionada} - {genero_seleccionado} | {periodo_seleccionado}{subtitulo_yoy})"
+            title=f"Ranking {nivel_titulo} - {metrica_seleccionada} ({cartera_seleccionada} - {genero_titulo} | {periodo_seleccionado}{subtitulo_yoy})"
         )
 
         fig.update_layout(
@@ -356,7 +414,7 @@ if not df_agrupado.empty:
             xaxis={'range': [0, max_valor * 1.24]},
             height=600,
             showlegend=True,
-            xaxis_title=metrica_seleccionada + (" (%)" if metrica_seleccionada == "IMOR" else ""),
+            xaxis_title=metrica_seleccionada + (" (%)" if es_tasa else ""),
             yaxis_title=""
         )
 
@@ -379,7 +437,7 @@ if not df_agrupado.empty:
         # 8. TABLA DESPLEGABLE CON EL RANKING COMPLETO Y VARIACIÓN INTERANUAL
         # ======================================================================
         etiqueta_expander = (
-            f"📋 Ver ranking completo de todos los bancos ({len(df_agrupado)} instituciones"
+            f"📋 Ver ranking completo de todas las instituciones ({len(df_agrupado)} entidades"
             + (f" — comparativo vs {periodo_anterior})" if hay_comparativo_anual else ")")
         )
         with st.expander(etiqueta_expander, expanded=False):
@@ -394,10 +452,60 @@ if not df_agrupado.empty:
                 'Pos. Año Ant.': col_label_ant,
                 'Delta_Tabla': 'Var. Ranking',
                 'Criterio_Cartera': 'Criterio para esta Cartera',
-                'Grupo_Bancario_Base': 'Grupo Bancario'
+                'Grupo_Bancario_Base': 'Grupo Bancario',
+                'Sector_Regulatorio': 'Sector'
             })
 
-            if metrica_seleccionada == "IMOR":
+            if metrica_seleccionada == "IMORA":
+                tiene_componentes = all(
+                    c in df_tabla.columns for c in ['Cartera_Total', 'Cartera_Etapa3', 'Castigos_12M']
+                )
+                if tiene_componentes:
+                    df_tabla['Tot_MDP'] = df_tabla['Cartera_Total'] / 1_000_000
+                    df_tabla['E3_MDP'] = df_tabla['Cartera_Etapa3'] / 1_000_000
+                    df_tabla['Cast_MDP'] = df_tabla['Castigos_12M'] / 1_000_000
+
+                    df_mostrar = df_tabla[[
+                        'Posición', col_label_ant, 'Var. Ranking',
+                        'Institución', 'Sector', 'Criterio para esta Cartera', 'Grupo Bancario',
+                        'Tot_MDP', 'E3_MDP', 'Cast_MDP', 'Valor_Grafica'
+                    ]].rename(columns={
+                        'Tot_MDP': 'Cartera Total (MDP)',
+                        'E3_MDP': 'Etapa 3 (MDP)',
+                        'Cast_MDP': 'Castigos 12M (MDP)',
+                        'Valor_Grafica': 'IMORA (%)'
+                    })
+
+                    st.dataframe(
+                        df_mostrar,
+                        hide_index=True,
+                        width='stretch',
+                        column_config={
+                            'Posición': st.column_config.NumberColumn('Posición', format='#%d'),
+                            'Cartera Total (MDP)': st.column_config.NumberColumn('Cartera Total (MDP)', format='dollar'),
+                            'Etapa 3 (MDP)': st.column_config.NumberColumn('Etapa 3 (MDP)', format='dollar'),
+                            'Castigos 12M (MDP)': st.column_config.NumberColumn('Castigos 12M (MDP)', format='dollar'),
+                            'IMORA (%)': st.column_config.NumberColumn('IMORA (%)', format='%.2f%%'),
+                        }
+                    )
+                else:
+                    df_mostrar = df_tabla[[
+                        'Posición', col_label_ant, 'Var. Ranking',
+                        'Institución', 'Sector', 'Criterio para esta Cartera', 'Grupo Bancario',
+                        'Valor_Grafica'
+                    ]].rename(columns={'Valor_Grafica': 'IMORA (%)'})
+
+                    st.dataframe(
+                        df_mostrar,
+                        hide_index=True,
+                        width='stretch',
+                        column_config={
+                            'Posición': st.column_config.NumberColumn('Posición', format='#%d'),
+                            'IMORA (%)': st.column_config.NumberColumn('IMORA (%)', format='%.2f%%'),
+                        }
+                    )
+
+            elif metrica_seleccionada == "IMOR":
                 df_mostrar = df_tabla[[
                     'Posición', col_label_ant, 'Var. Ranking',
                     'Institución', 'Criterio para esta Cartera', 'Grupo Bancario',
@@ -471,14 +579,14 @@ if not df_agrupado.empty:
                     }
                 )
     else:
-        st.warning("No hay datos de instituciones con saldo mayor a cero para este filtro.")
+        st.warning("No hay datos de instituciones con información disponible para este filtro.")
 else:
-    st.warning("No hay datos de instituciones con saldo mayor a cero para este filtro.")
+    st.warning("No hay datos de instituciones con información disponible para este filtro.")
 
 # ==============================================================================
 # 9. NOTA AL PIE SOBRE REGISTROS "DESCONOCIDO" / "SIN CLASIFICAR"
 # ==============================================================================
-if nivel == "Nacional":
+if nivel == "Nacional" and metrica_seleccionada != "IMORA":
     st.divider()
     if metrica_seleccionada == "Saldo Total":
         col_saldo = (
